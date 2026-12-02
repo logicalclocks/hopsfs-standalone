@@ -274,7 +274,12 @@ public class Main extends HopsSSLTestUtils {
         final HdfsAdmin dfsAdmin = new HdfsAdmin(cluster.getURI(), conf);
         DFSTestUtil.createKey(TEST_KEY, cluster, conf);
 
-        final Path zone = new Path("/");
+        // hopsfs-go-client's encryption zone tests write to /zone as their own
+        // user; its checksum tests need the /_test fixtures stored unencrypted.
+        final Path zone = new Path("/zone");
+        FileSystem zoneFs = cluster.getFileSystem(0);
+        zoneFs.mkdirs(zone, new FsPermission(0777));
+        zoneFs.setPermission(zone, new FsPermission(0777));
         dfsAdmin.createEncryptionZone(zone, TEST_KEY);
       }
 
