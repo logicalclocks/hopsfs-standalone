@@ -5,14 +5,16 @@
 # Jenkins on this host (hopsfs-go-client-pull, hopsfs-go-mount-pull) and
 # report their results to the pull requests: one runner per repository,
 # registered with the label hopsfs, each with a .env pointing at the local
-# Jenkins, installed as systemd services. Run it after
-# ci/runner-preflight.sh passes, as the user Jenkins runs as: the runners
-# run as that user too, so they add no access a pull request's Jenkinsfile
-# does not already have.
+# Jenkins, running as a systemd user service. Run it after
+# ci/runner-preflight.sh passes, as the user Jenkins runs as, logged in over
+# ssh (su leaves no systemd user instance): the runners run as that user
+# too, so they add no access a pull request's Jenkinsfile does not already
+# have.
 #
-# Needs no root. The steps that do, installing the systemd services and,
-# when ICU is missing, the runner's system libraries, are printed for
-# someone with root to run.
+# Needs no root. It enables lingering for the user itself, which systemd
+# allows by default; root is needed only where a local policy forbids that,
+# or when ICU, a system library the runner needs, is missing. The script
+# prints the root command in either case.
 #
 # It asks for three secrets and echoes none of them; the Jenkins token is
 # written only into the runners' .env files (mode 600):
@@ -53,6 +55,8 @@ jenkins_status() {
 }
 
 [ "$(id -u)" != 0 ] || die "run as the user Jenkins runs as, not root; GitHub's config.sh refuses root"
+systemctl --user show-environment >/dev/null 2>&1 ||
+  die "no systemd user instance for $USER_NAME; log in as $USER_NAME over ssh instead of su, or export XDG_RUNTIME_DIR=/run/user/$(id -u)"
 case "$(uname -m)" in
   x86_64)  arch=x64;   sha256=$RUNNER_SHA256_X64 ;;
   aarch64) arch=arm64; sha256=$RUNNER_SHA256_ARM64 ;;
@@ -107,24 +111,57 @@ then run this script again"
     "$JENKINS_URL" "$JENKINS_USER" "$jenkins_token" > "$dir/.env")
 done
 
-# svc.sh records the unit name in .service once it has installed it.
-pending=()
+# A user service per runner, the unit svc.sh would install system-wide,
+# minus User= (it runs as this user) and with the user target.
+units="$HOME/.config/systemd/user"
+mkdir -p "$units"
 for repo in "${REPOS[@]}"; do
-  [ -f "$RUNNER_ROOT/$repo/.service" ] || pending+=("$RUNNER_ROOT/$repo")
+  dir="$RUNNER_ROOT/$repo"
+  cp "$dir/bin/runsvc.sh" "$dir/runsvc.sh"
+  cat > "$units/github-runner-$repo.service" <<EOF
+[Unit]
+Description=GitHub Actions runner thesofa-$repo (logicalclocks/$repo)
+After=network-online.target
+
+[Service]
+ExecStart=$dir/runsvc.sh
+WorkingDirectory=$dir
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+EOF
 done
+systemctl --user daemon-reload
+for repo in "${REPOS[@]}"; do
+  systemctl --user enable --now "github-runner-$repo.service"
+done
+
 echo
-if [ ${#pending[@]} -eq 0 ]; then
-  echo "Both runners are registered and installed as services:"
-  echo "  systemctl status 'actions.runner.logicalclocks-*'"
-  exit 0
-fi
-echo "Registered. To run them as systemd services (as $USER_NAME, surviving reboots), as root run:"
-for dir in "${pending[@]}"; do
-  echo "  cd $dir && ./svc.sh install $USER_NAME && ./svc.sh start"
+failed=false
+for repo in "${REPOS[@]}"; do
+  if systemctl --user is-active --quiet "github-runner-$repo.service"; then
+    echo "$repo: runner service running"
+  else
+    echo "$repo: runner service NOT running; see: systemctl --user status github-runner-$repo"
+    failed=true
+  fi
 done
-echo "Then check, as any user: systemctl status 'actions.runner.logicalclocks-*'"
-# On an SELinux host, systemd may refuse to execute the runner from a home
-# directory (status=203/EXEC).
-if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]; then
-  echo "SELinux is enforcing: if a service fails with status=203/EXEC, see: sudo ausearch -m avc -ts recent"
+# Without lingering, user services stop at the user's last logout and do
+# not start at boot. systemd's default policy lets users enable it for
+# themselves; only a stricter local policy needs root.
+if [ "$(loginctl show-user "$USER_NAME" -p Linger --value 2>/dev/null)" = yes ]; then
+  echo "Lingering is on for $USER_NAME: the runners start at boot and survive logout."
+elif loginctl enable-linger --no-ask-password "$USER_NAME" 2>/dev/null; then
+  echo "Enabled lingering for $USER_NAME: the runners start at boot and survive logout."
+else
+  echo "Could not enable lingering for $USER_NAME; as root, once: loginctl enable-linger $USER_NAME"
+  failed=true
 fi
+[ "$failed" = false ] || exit 1
+echo "They show as Idle under each repository's Settings > Actions > Runners."
+echo "Status and logs: systemctl --user status 'github-runner-*'; journalctl --user -u 'github-runner-*' -f"
