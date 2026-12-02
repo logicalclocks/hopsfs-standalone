@@ -10,9 +10,9 @@
 # run as that user too, so they add no access a pull request's Jenkinsfile
 # does not already have.
 #
-# Needs root only to install the services and, when they are missing, the
-# runner's system libraries; without sudo it registers the runners and
-# prints the commands for someone with root.
+# Needs no root. The steps that do, installing the systemd services and,
+# when ICU is missing, the runner's system libraries, are printed for
+# someone with root to run.
 #
 # It asks for three secrets and echoes none of them; the Jenkins token is
 # written only into the runners' .env files (mode 600):
@@ -79,7 +79,6 @@ if [ ! -f "$RUNNER_ROOT/$tarball" ]; then
 fi
 echo "$sha256  $RUNNER_ROOT/$tarball" | sha256sum -c --quiet - || die "checksum mismatch for $tarball"
 
-root_steps=()
 for repo in "${REPOS[@]}"; do
   dir="$RUNNER_ROOT/$repo"
   if [ -f "$dir/.runner" ]; then
@@ -90,13 +89,12 @@ for repo in "${REPOS[@]}"; do
   tar xzf "$RUNNER_ROOT/$tarball" -C "$dir"
 
   # The runner bundles its .NET runtime but needs ICU from the system.
+  # installdependencies.sh may not know this distribution; the dnf line
+  # installs what it would on a RHEL-like one.
   if ! ldconfig -p | grep -q 'libicuuc\.so'; then
-    echo "Installing the runner's system libraries"
-    # installdependencies.sh may not know this distribution; these are the
-    # .NET runtime libraries it would install on a RHEL-like one.
-    sudo "$dir/bin/installdependencies.sh" ||
-      sudo dnf install -y libicu lttng-ust openssl-libs krb5-libs zlib ||
-      die "the runner's system libraries are missing; as root run: $dir/bin/installdependencies.sh"
+    die "the runner's system libraries are missing; as root run
+  $dir/bin/installdependencies.sh || dnf install -y libicu lttng-ust openssl-libs krb5-libs zlib
+then run this script again"
   fi
 
   read -rs -p "Registration token for logicalclocks/$repo: " registration_token
@@ -107,33 +105,26 @@ for repo in "${REPOS[@]}"; do
   # The runner passes these to every job, where ci/jenkins-run.sh reads them.
   (umask 077 && printf 'JENKINS_URL=%s\nJENKINS_USER=%s\nJENKINS_TOKEN=%s\n' \
     "$JENKINS_URL" "$JENKINS_USER" "$jenkins_token" > "$dir/.env")
-
-  # A systemd service, so the runner survives reboots; svc.sh writes the
-  # unit as root and runs the runner as this user.
-  if ! (cd "$dir" && sudo ./svc.sh install "$USER_NAME" && sudo ./svc.sh start); then
-    root_steps+=("cd $dir && ./svc.sh install $USER_NAME && ./svc.sh start")
-  fi
 done
 
-echo
-if [ ${#root_steps[@]} -gt 0 ]; then
-  echo "Registered, but the services are not installed: as root, run"
-  printf '  %s\n' "${root_steps[@]}"
-  exit 1
-fi
-failed=false
+# svc.sh records the unit name in .service once it has installed it.
+pending=()
 for repo in "${REPOS[@]}"; do
-  if (cd "$RUNNER_ROOT/$repo" && sudo ./svc.sh status) | grep -q 'active (running)'; then
-    echo "$repo: runner service running"
-  else
-    echo "$repo: runner service NOT running; see: cd $RUNNER_ROOT/$repo && sudo ./svc.sh status"
-    failed=true
-  fi
+  [ -f "$RUNNER_ROOT/$repo/.service" ] || pending+=("$RUNNER_ROOT/$repo")
 done
-if [ "$failed" = true ]; then
-  # On an SELinux host, systemd may be denied executing the runner from a
-  # home directory (status=203/EXEC).
-  command -v getenforce >/dev/null 2>&1 && echo "SELinux: $(getenforce); check: sudo ausearch -m avc -ts recent"
-  exit 1
+echo
+if [ ${#pending[@]} -eq 0 ]; then
+  echo "Both runners are registered and installed as services:"
+  echo "  systemctl status 'actions.runner.logicalclocks-*'"
+  exit 0
 fi
-echo "Both runners are registered and running; they show as Idle under each repository's Settings > Actions > Runners."
+echo "Registered. To run them as systemd services (as $USER_NAME, surviving reboots), as root run:"
+for dir in "${pending[@]}"; do
+  echo "  cd $dir && ./svc.sh install $USER_NAME && ./svc.sh start"
+done
+echo "Then check, as any user: systemctl status 'actions.runner.logicalclocks-*'"
+# On an SELinux host, systemd may refuse to execute the runner from a home
+# directory (status=203/EXEC).
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]; then
+  echo "SELinux is enforcing: if a service fails with status=203/EXEC, see: sudo ausearch -m avc -ts recent"
+fi
