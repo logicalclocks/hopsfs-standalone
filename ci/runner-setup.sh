@@ -55,7 +55,7 @@ case "$(uname -m)" in
   aarch64) arch=arm64; sha256=$RUNNER_SHA256_ARM64 ;;
   *) die "no GitHub runner build for $(uname -m)" ;;
 esac
-sudo -v || die "needs sudo"
+sudo true || die "needs a user that may run sudo"
 
 if ! id "$RUNNER_USER" >/dev/null 2>&1; then
   echo "Creating user $RUNNER_USER"
