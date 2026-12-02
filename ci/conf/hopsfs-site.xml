@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<!--
+  Profile of ci/hopsfs-ci.sh: the standalone the hopsfs-go-client and
+  hopsfs-go-mount CI test against. No TLS, no cloud storage, no KMS, the
+  go-client test data created at start. Stat operations are audited so a
+  "no such file" answer to a lookup is visible in the NameNode log.
+-->
+<configuration>
+  <property>
+    <name>ipc.server.ssl.enabled</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>enable.kms</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>dfs.enable.cloud.persistence</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>create.test.data</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.block.access.token.enable</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.namenode.audit.log.stat.operation</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.namenode.enable.retrycache</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.blocksize</name>
+    <value>134217728</value>
+  </property>
+  <property>
+    <name>dfs.namenode.file.close.num-committed-allowed</name>
+    <value>1</value>
+  </property>
+  <property>
+    <name>fs.permissions.umask-mode</name>
+    <value>0007</value>
+  </property>
+  <property>
+    <name>hopsfs.additional.user</name>
+    <value>testuser</value>
+  </property>
+  <property>
+    <name>hopsfs.additional.group</name>
+    <value>testuser</value>
+  </property>
+</configuration>
