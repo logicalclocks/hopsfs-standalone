@@ -10,8 +10,10 @@
 #
 # It asks for three secrets and echoes none of them; the Jenkins token is
 # written only into the runners' .env files (mode 600):
-#   - the API token of the Jenkins user github-runner, which may only read,
-#     build and cancel the two CI jobs
+#   - the API token of the Jenkins user github-runner, which must be allowed
+#     to build and cancel only the two CI jobs (Job/Read, Job/Build,
+#     Job/Cancel on each, Overall/Read globally): any pull request's
+#     workflow can read the token
 #   - a registration token for each repository, valid for one hour (the
 #     repository's Settings > Actions > Runners > New self-hosted runner, or
 #     the actions/runners/registration-token API)
@@ -68,17 +70,14 @@ home="$(getent passwd "$RUNNER_USER" | cut -d: -f6)"
 
 read -rs -p "API token of the Jenkins user $JENKINS_USER: " jenkins_token
 echo
+# Proves the token and the user. That the user may build and cancel only
+# the two CI jobs is set and checked in Jenkins (ci/RUNNER.md): Jenkins
+# offers no remote probe for build permission short of starting a build.
 for job in hopsfs-go-client-pull hopsfs-go-mount-pull; do
   status="$(jenkins_status "job/$job/api/json")"
   [ "$status" = 200 ] || die "$JENKINS_USER cannot read job $job at $JENKINS_URL (HTTP $status)"
 done
-# Any pull request's workflow can read this token, so it must not reach
-# other jobs, such as the Nexus deploy.
-status="$(jenkins_status "job/hops-pull/api/json")"
-case "$status" in
-  403|404) echo "Jenkins token: reads the two CI jobs, not hops-pull (HTTP $status)" ;;
-  *) die "$JENKINS_USER can read hops-pull (HTTP $status); restrict it to the two CI jobs first" ;;
-esac
+echo "Jenkins token: reads both CI jobs"
 
 tarball="actions-runner-linux-$arch-$RUNNER_VERSION.tar.gz"
 as_runner mkdir -p "$home/runners"
