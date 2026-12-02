@@ -331,18 +331,21 @@ public class Main extends HopsSSLTestUtils {
 
         // hopsfs-go-client integration tests connect as user "gohdfs1" and
         // expect /_test/foo.txt and /_test/mobydick.txt to be readable by
-        // that user. Create the user/group and chown the fixtures so the
-        // Go test suite (which hardcodes "gohdfs1") can read them without
-        // permission errors.
+        // that user; its permission tests use "gohdfs2" as a second,
+        // non-owner user. Create both users and groups and chown the fixtures
+        // to gohdfs1 so the Go test suite (which hardcodes both names) runs
+        // without permission errors.
         final String goUser = "gohdfs1";
         final String goGroup = "gohdfs1";
-        try {
-          dfs.addUser(goUser);
-          dfs.addGroup(goGroup);
-          dfs.addUserToGroup(goUser, goGroup);
-          System.out.println("Added user '" + goUser + "' to group '" + goGroup + "'");
-        } catch (Exception e) {
-          System.err.println("Warning: Failed to add gohdfs1 user/group: " + e.getMessage());
+        for (String name : new String[]{goUser, "gohdfs2"}) {
+          try {
+            dfs.addUser(name);
+            dfs.addGroup(name);
+            dfs.addUserToGroup(name, name);
+            System.out.println("Added user '" + name + "' to group '" + name + "'");
+          } catch (Exception e) {
+            System.err.println("Warning: Failed to add " + name + " user/group: " + e.getMessage());
+          }
         }
         dfs.setOwner(new Path("/_test/foo.txt"), goUser, goGroup);
         dfs.setOwner(new Path("/_test/mobydick.txt"), goUser, goGroup);
