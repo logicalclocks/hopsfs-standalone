@@ -11,8 +11,9 @@
 # Usage: jenkins-run.sh <job> <commit sha> [<pull request number>]
 #
 # The Jenkins job takes the parameters sha1 and PR_NUMBER. The commit must be
-# fetchable from the repository the job checks out; a fork PR's head commit
-# is, under refs/pull/<n>/head.
+# fetchable from the repository the job checks out: the workflows pass the
+# merge commit GitHub prepares for a pull request, under refs/pull/<n>/merge,
+# which the jobs fetch.
 #
 # Environment (the runner's .env):
 #   JENKINS_URL    Jenkins root, e.g. http://127.0.0.1:8080
