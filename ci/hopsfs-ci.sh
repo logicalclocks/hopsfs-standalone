@@ -430,9 +430,10 @@ cmd_check_s3() {
 # kernel, where neither SIGKILL nor docker rm frees it; aborting the mount's
 # fusectl connection does. Only the test container's own mounts are touched:
 # the other connections belong to other containers on this host. The mounts
-# are read from every process of the container: once its first process has
-# exited, that process's mountinfo is gone, while a process stuck in a FUSE
-# request keeps the container and its mounts alive.
+# are read through every thread of every process of the container: after
+# hopsfs-go-mount build 20 was cancelled, docker top listed only the test
+# process, a zombie whose own mountinfo cannot be read, while one of its
+# threads, stuck in close() waiting for a FUSE flush, kept the mount alive.
 abort_fuse_connections() {
   local pid
   local pids=()
@@ -440,12 +441,23 @@ abort_fuse_connections() {
     pids+=("$pid")
   done < <(docker top "$TEST_CONTAINER" -eo pid 2>/dev/null | awk 'NR > 1 { print $1 }')
   [ "${#pids[@]}" -gt 0 ] || return 0
+  # Each thread's state and the kernel function it is in tell a FUSE wait,
+  # which the abort frees, from one only a restart of Docker frees.
   docker run -i --rm --privileged --pid=host alpine:3 sh -s "${pids[@]}" <<'EOF' || true
 mountpoint -q /sys/fs/fuse/connections || mount -t fusectl fusectl /sys/fs/fuse/connections
 for pid in "$@"; do
-  awk '{ for (i = 1; i <= NF; i++) if ($i == "-") { if ($(i + 1) ~ /^fuse/ && $(i + 1) != "fusectl") { split($3, dev, ":"); print dev[2] } break } }' "/proc/$pid/mountinfo" 2>/dev/null
-done | sort -u |
-  while read -r minor; do echo "aborting FUSE connection $minor"; echo 1 > "/sys/fs/fuse/connections/$minor/abort"; done
+  for task in "/proc/$pid/task/"*; do
+    echo "test container process $pid thread ${task##*/}: state $(cut -d' ' -f3 "$task/stat" 2>/dev/null), in $(head -1 "$task/stack" 2>/dev/null)"
+  done
+done
+minors=$(for pid in "$@"; do
+  cat "/proc/$pid/task/"*/mountinfo 2>/dev/null
+done | awk '{ for (i = 1; i <= NF; i++) if ($i == "-") { if ($(i + 1) ~ /^fuse/ && $(i + 1) != "fusectl") { split($3, dev, ":"); print dev[2] } break } }' | sort -u)
+[ -n "$minors" ] || echo "test container: no FUSE mount to abort"
+for minor in $minors; do
+  echo "aborting FUSE connection $minor"
+  echo 1 > "/sys/fs/fuse/connections/$minor/abort" || echo "could not abort FUSE connection $minor"
+done
 EOF
 }
 
@@ -468,17 +480,25 @@ save_logs() {
   echo "Logs saved in $LOGS"
 }
 
+# A container that cannot be removed, its process stuck in the kernel, must not
+# keep the others, RonDB's memory among them, running: everything else goes
+# first, and the failure comes at the end.
 remove_all() {
   local name
+  local failed=""
   abort_fuse_connections
   for name in $(suffix_containers); do
-    docker rm -f "$name" >/dev/null
-    echo "Removed $name"
+    if docker rm -f "$name" >/dev/null; then
+      echo "Removed $name"
+    else
+      failed="$failed $name"
+    fi
   done
   for name in $(docker network ls --format '{{.Name}}' | grep "_${SUFFIX}_default\$" || true); do
-    docker network rm "$name" >/dev/null
+    docker network rm "$name" >/dev/null || failed="$failed $name"
   done
   rm -rf "$WORK"
+  [ -z "$failed" ] || die "could not remove:$failed"
 }
 
 # Jenkins forcibly terminated an aborted build's down partway, 15s after the
