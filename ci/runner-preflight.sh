@@ -69,13 +69,14 @@ info "kernel: $(uname -r)"
 command -v getenforce >/dev/null 2>&1 && info "selinux: $(getenforce)"
 
 # mysql: ci/hopsfs-ci.sh creates the schema through the host's mysql client,
-# as hops-enterprise's test.jenkinsfile does on the same agent.
+# as hops-enterprise's test.jenkinsfile does on the same agent. flock and
+# setsid: it serializes the commands of a run and detaches its teardown.
 missing=""
-for tool in git curl tar sha256sum python3 ssh ss mysql; do
+for tool in git curl tar sha256sum python3 ssh ss mysql flock setsid; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -z "$missing" ]; then
-    pass "tools: git curl tar sha256sum python3 ssh ss mysql"
+    pass "tools: git curl tar sha256sum python3 ssh ss mysql flock setsid"
 else
     fail "tools missing:$missing"
 fi

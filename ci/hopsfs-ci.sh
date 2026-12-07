@@ -32,11 +32,17 @@
 #              uploaded asynchronously, none was uploaded synchronously
 #              instead, and none still waits for its upload after 300s
 #   down       saves the logs, then removes every container, network and file
-#              of this suffix
+#              of this suffix. That teardown runs in a session of its own and
+#              down waits for it: when Jenkins kills down, as it does to the
+#              steps of an aborted build, the teardown still completes.
 #
-# Needs on the host: Docker with compose, git, python3, a mysql client, SSH
-# access to the private hops-metadata-dal-impl-ndb-enterprise repo (an agent
-# or a key), and a Maven settings file with the HopsEE server for Nexus.
+# Commands of one suffix run one at a time, each waiting up to 600s for the
+# one before, a teardown included.
+#
+# Needs on the host: Docker with compose, git, python3, a mysql client, flock
+# and setsid (util-linux), SSH access to the private
+# hops-metadata-dal-impl-ndb-enterprise repo (an agent or a key), and a Maven
+# settings file with the HopsEE server for Nexus.
 #
 # Environment overrides:
 #   HOPSFS_CI_SUFFIX            names of everything a run creates   (default: ci_<user>)
@@ -59,6 +65,7 @@ MYSQL_PORT="${HOPSFS_CI_MYSQL_PORT:-19306}"
 WORK="${HOPSFS_CI_WORK:-${TMPDIR:-/tmp}/hopsfs-ci-$SUFFIX}"
 LOGS="${HOPSFS_CI_LOGS:-$PWD/ci-logs}"
 M2="${HOPSFS_CI_M2:-$HOME/.cache/hopsfs-ci/m2-$SUFFIX}"
+LOCK="$HOME/.cache/hopsfs-ci/$SUFFIX.lock"
 MAVEN_SETTINGS="${HOPSFS_CI_MAVEN_SETTINGS:-$HOME/.m2/settings.xml}"
 SCHEMA_REF="${HOPSFS_CI_SCHEMA_REF:-master}"
 # Pinned, so a change in rondb-docker reaches this CI only through a commit
@@ -106,6 +113,14 @@ usage() {
 die() {
   echo "$0: $*" >&2
   exit 1
+}
+
+# Held on descriptor 9 until the command exits; a child that inherits the
+# descriptor holds it until the child exits.
+take_lock() {
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -w 600 9 || die "another run of suffix $SUFFIX still holds $LOCK after 600s"
 }
 
 pom_property() {
@@ -458,12 +473,26 @@ remove_all() {
   abort_fuse_connections
   for name in $(suffix_containers); do
     docker rm -f "$name" >/dev/null
+    echo "Removed $name"
   done
   for name in $(docker network ls --format '{{.Name}}' | grep "_${SUFFIX}_default\$" || true); do
     docker network rm "$name" >/dev/null
   done
   rm -rf "$WORK"
 }
+
+# Jenkins forcibly terminated an aborted build's down partway, 15s after the
+# abort, and left every container of the run up. The teardown therefore runs
+# in a session of its own, out of reach of signals to down's process group,
+# and with a process cookie other than the build's, which Jenkins kills the
+# build's processes by. It inherits down's lock and holds it until it is done.
+cmd_down() {
+  JENKINS_NODE_COOKIE=dontKillMe BUILD_ID=dontKillMe setsid -w "$0" teardown &
+  wait $!
+}
+
+# teardown, down's detached part, runs under the lock down holds.
+[ "${1:-}" = teardown ] || take_lock
 
 case "${1:-}" in
   up)
@@ -484,7 +513,8 @@ case "${1:-}" in
   stop) cmd_stop ;;
   test) shift; cmd_test "$@" ;;
   check-s3) cmd_check_s3 ;;
-  down)
+  down) cmd_down ;;
+  teardown)
     save_logs
     remove_all
     ;;
