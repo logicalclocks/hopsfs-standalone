@@ -21,7 +21,8 @@
 #              conf/hopsfs-site-s3.xml: the DataNode's blocks go to MinIO,
 #              uploaded asynchronously. One standalone runs at a time; each
 #              start formats the database.
-#   stop       stops the running standalone; down still saves its log
+#   stop       stops the running standalone, if one runs; down still saves
+#              its log
 #   test [--fuse] <image> <command>
 #              runs <command> with sh in <image>, in a copy of the current
 #              directory, inside the running standalone's network namespace:
@@ -342,11 +343,16 @@ EOF
   echo "HopsFS standalone running in $container after ${waited}s"
 }
 
-# The container stays, stopped, so down still saves its log.
+# The container stays, stopped, so down still saves its log. A standalone that
+# already exited, during a test whose failure the caller records, leaves
+# nothing to stop, and what follows the stop must still run.
 cmd_stop() {
   local container
   container="$(running_standalone)"
-  [ -n "$container" ] || die "no running standalone for suffix $SUFFIX"
+  if [ -z "$container" ]; then
+    echo "No running standalone for suffix $SUFFIX"
+    return
+  fi
   docker stop "$container" >/dev/null
   echo "Stopped $container"
 }
