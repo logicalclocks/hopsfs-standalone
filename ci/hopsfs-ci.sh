@@ -414,14 +414,22 @@ cmd_check_s3() {
 # A FUSE request that the test process itself must answer can hang it in the
 # kernel, where neither SIGKILL nor docker rm frees it; aborting the mount's
 # fusectl connection does. Only the test container's own mounts are touched:
-# the other connections belong to other containers on this host.
+# the other connections belong to other containers on this host. The mounts
+# are read from every process of the container: once its first process has
+# exited, that process's mountinfo is gone, while a process stuck in a FUSE
+# request keeps the container and its mounts alive.
 abort_fuse_connections() {
   local pid
-  pid="$(docker inspect -f '{{.State.Pid}}' "$TEST_CONTAINER" 2>/dev/null)" || return 0
-  [ "$pid" -gt 0 ] || return 0
-  docker run -i --rm --privileged --pid=host alpine:3 sh -s "$pid" <<'EOF' || true
+  local pids=()
+  while read -r pid; do
+    pids+=("$pid")
+  done < <(docker top "$TEST_CONTAINER" -eo pid 2>/dev/null | awk 'NR > 1 { print $1 }')
+  [ "${#pids[@]}" -gt 0 ] || return 0
+  docker run -i --rm --privileged --pid=host alpine:3 sh -s "${pids[@]}" <<'EOF' || true
 mountpoint -q /sys/fs/fuse/connections || mount -t fusectl fusectl /sys/fs/fuse/connections
-awk '{ for (i = 1; i <= NF; i++) if ($i == "-") { if ($(i + 1) ~ /^fuse/ && $(i + 1) != "fusectl") { split($3, dev, ":"); print dev[2] } break } }' "/proc/$1/mountinfo" |
+for pid in "$@"; do
+  awk '{ for (i = 1; i <= NF; i++) if ($i == "-") { if ($(i + 1) ~ /^fuse/ && $(i + 1) != "fusectl") { split($3, dev, ":"); print dev[2] } break } }' "/proc/$pid/mountinfo" 2>/dev/null
+done | sort -u |
   while read -r minor; do echo "aborting FUSE connection $minor"; echo 1 > "/sys/fs/fuse/connections/$minor/abort"; done
 EOF
 }
