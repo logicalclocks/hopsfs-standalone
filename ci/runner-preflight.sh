@@ -4,21 +4,25 @@
 # Checks a Linux host before it becomes a GitHub Actions self-hosted runner
 # for the HopsFS CI: Docker with compose, /dev/fuse in a privileged
 # container, free mysqld ports, memory and disk, and outbound access to
-# GitHub, Nexus, Docker Hub and the Go and Maven repositories. Changes
-# nothing on the host apart from pulling the RonDB image the CI needs anyway.
-# Run it as a user that can reach the Docker daemon; it needs no sudo.
+# GitHub, Nexus, Docker Hub, docker.hops.works and the Go and Maven
+# repositories. Changes nothing on the host apart from pulling the RonDB and
+# MinIO images the CI needs anyway. Run it as a user that can reach the
+# Docker daemon; it needs no sudo.
 #
 # Prints one line per check and exits 1 when any check fails.
 #
 # Environment overrides:
 #   HOPSFS_CI_PORTS   mysqld host ports, one per runner   (default: "19306 19406")
 #   RONDB_VERSION     hopsworks/rondb tag to pull          (default: 26.02.15)
+#   MINIO_IMAGE       MinIO image ci/hopsfs-ci.sh start --s3 runs
+#                     (default: its MINIO_IMAGE)
 
 # No -e: every check runs and reports, failures included.
 set -uo pipefail
 
 HOPSFS_CI_PORTS="${HOPSFS_CI_PORTS:-19306 19406}"
 RONDB_VERSION="${RONDB_VERSION:-26.02.15}"
+MINIO_IMAGE="${MINIO_IMAGE:-$(sed -n 's/^MINIO_IMAGE=//p' "$(dirname "$0")/hopsfs-ci.sh")}"
 
 PASSED=0
 WARNED=0
@@ -185,6 +189,11 @@ if docker_version=$(docker version --format '{{.Server.Version}}' 2>&1); then
         pass "docker hub: pulled hopsworks/rondb:$RONDB_VERSION"
     else
         fail "docker hub: cannot pull hopsworks/rondb:$RONDB_VERSION"
+    fi
+    if docker pull -q "$MINIO_IMAGE" >/dev/null 2>&1; then
+        pass "docker.hops.works: pulled $MINIO_IMAGE"
+    else
+        fail "docker.hops.works: cannot pull $MINIO_IMAGE"
     fi
 
     rondb_running=$(docker ps --format '{{.Image}}' | grep -c '^hopsworks/rondb:')

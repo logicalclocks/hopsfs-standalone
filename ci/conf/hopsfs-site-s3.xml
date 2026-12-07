@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<!--
+  S3 profile of ci/hopsfs-ci.sh: the default profile, which the script
+  copies next to this file as hopsfs-site-default.xml, with the DataNode's
+  blocks in the MinIO container the script starts, uploaded asynchronously.
+  A property set below overrides the included one.
+-->
+<configuration xmlns:xi="http://www.w3.org/2001/XInclude">
+  <xi:include href="hopsfs-site-default.xml"/>
+  <property>
+    <name>dfs.enable.cloud.persistence</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.cloud.provider</name>
+    <value>AWS</value>
+  </property>
+  <property>
+    <name>dfs.cloud.aws.s3.bucket</name>
+    <value>hopsfs-ci</value>
+  </property>
+  <!-- The network alias of the MinIO container on this run's network. -->
+  <property>
+    <name>dfs.cloud.aws.endpoint</name>
+    <value>http://minio:9000</value>
+  </property>
+  <!-- As hopsworks-helm sets it. The default, true, keeps files up to
+       64 KB in RonDB, and most files the tests write never reach S3. -->
+  <property>
+    <name>dfs.cloud.store.small.files.in.db</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>dfs.cloud.async.upload.enabled</name>
+    <value>true</value>
+  </property>
+  <!-- At or above this usage of the DataNode's filesystem, which is the
+       CI host's disk, every block is uploaded synchronously instead
+       (default 80); high enough that the async path is what gets tested. -->
+  <property>
+    <name>dfs.dn.cloud.cache.delete.activation.percentage</name>
+    <value>99</value>
+  </property>
+</configuration>

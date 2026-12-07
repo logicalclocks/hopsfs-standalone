@@ -3,10 +3,11 @@
 #
 # Brings up a throwaway HopsFS on a Docker host for the hopsfs-go-client and
 # hopsfs-go-mount CI: RonDB from rondb-docker, the HopsFS schema, and this
-# checkout's standalone (one NameNode, one DataNode, the go-client test data).
-# Runs a test command next to it, then tears everything down. The RonDB and
-# schema steps follow hops-enterprise's test.jenkinsfile, which runs them on
-# the same Jenkins agent.
+# checkout's standalone (one NameNode, one DataNode, the go-client test data),
+# its blocks on the DataNode's disk or in a MinIO S3 store. Runs a test
+# command next to it, then tears everything down. The RonDB and schema steps
+# follow hops-enterprise's test.jenkinsfile, which runs them on the same
+# Jenkins agent.
 #
 #   up         clean, rondb, build, schema and start
 #   clean      removes whatever an earlier run with the same suffix left
@@ -14,12 +15,21 @@
 #   rondb      starts RonDB on its own compose network
 #   build      builds the standalone in a Maven container
 #   schema     creates the database with the DAL impl's schema scripts
-#   start      starts the standalone and waits until it reports running
+#   start [--s3]
+#              starts the standalone and waits until it reports running.
+#              --s3 starts MinIO first and uses the S3 profile,
+#              conf/hopsfs-site-s3.xml: the DataNode's blocks go to MinIO,
+#              uploaded asynchronously. One standalone runs at a time; each
+#              start formats the database.
+#   stop       stops the running standalone; down still saves its log
 #   test [--fuse] <image> <command>
 #              runs <command> with sh in <image>, in a copy of the current
-#              directory, inside the standalone's network namespace: the
-#              NameNode is at 127.0.0.1:8020. --fuse adds /dev/fuse and
+#              directory, inside the running standalone's network namespace:
+#              the NameNode is at 127.0.0.1:8020. --fuse adds /dev/fuse and
 #              CAP_SYS_ADMIN for the mount tests.
+#   check-s3   after a test against start --s3, fails unless blocks were
+#              uploaded asynchronously, none was uploaded synchronously
+#              instead, and none still waits for its upload after 300s
 #   down       saves the logs, then removes every container, network and file
 #              of this suffix
 #
@@ -57,7 +67,15 @@ RONDB_DOCKER_REF="${HOPSFS_CI_RONDB_DOCKER_REF:-cb0171c6d1a2353032d3e714c85636ac
 DATABASE=hops
 NN_PORT=8020
 HOPSFS_CONTAINER="hopsfs_$SUFFIX"
+HOPSFS_S3_CONTAINER="hopsfs_s3_$SUFFIX"
 TEST_CONTAINER="test_$SUFFIX"
+MINIO_CONTAINER="minio_$SUFFIX"
+# The MinIO that hopsworks-helm's minio chart runs.
+MINIO_IMAGE=docker.hops.works/hopsworks/minio:RELEASE.2024-03-26T22-10-45Z-cpuv1
+# MinIO is reachable only from this run's network, never published on the
+# host, so its credentials need not be secret.
+MINIO_USER=minioadmin
+MINIO_PASSWORD=minioadmin
 CONF_DIR="$WORK/conf"
 CLIENT_CONF_DIR="$WORK/client-conf"
 CREDENTIALS="$WORK/mysql-credentials"
@@ -109,6 +127,12 @@ rondb_version() {
 
 suffix_containers() {
   docker ps -a --format '{{.Names}}' | grep "_${SUFFIX}\$" || true
+}
+
+# Empty when none runs.
+running_standalone() {
+  docker ps --filter status=running --format '{{.Names}}' |
+    grep -Fx -e "$HOPSFS_CONTAINER" -e "$HOPSFS_S3_CONTAINER" || true
 }
 
 rondb_network() {
@@ -238,21 +262,52 @@ io.hops.session.reuse.count=2147483647
 EOF
 }
 
+start_minio() {
+  local network=$1 waited=0
+  echo "Starting MinIO on network $network"
+  # The alias is the host name in the S3 profile's endpoint. Aliases are per
+  # network, and each suffix has a network of its own.
+  docker run -d --name "$MINIO_CONTAINER" --network "$network" --network-alias minio \
+    -e MINIO_ROOT_USER="$MINIO_USER" -e MINIO_ROOT_PASSWORD="$MINIO_PASSWORD" \
+    "$MINIO_IMAGE" server /data >/dev/null
+  until [[ "$(docker logs "$MINIO_CONTAINER" 2>&1)" == *"API: http"* ]]; do
+    [ "$waited" -lt 60 ] || die "MinIO is not up after ${waited}s; see 'docker logs $MINIO_CONTAINER'"
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 cmd_start() {
-  local network logs waited=0
+  local network logs container running waited=0
+  local env_args=()
   load_credentials
   [ -f "$JAR" ] || die "$JAR missing; run '$0 build' first"
   network="$(rondb_network)"
+  # A second standalone would format the database under the running one.
+  running="$(running_standalone)"
+  [ -z "$running" ] || die "$running is running; run '$0 stop' first"
   mkdir -p "$CONF_DIR" "$CLIENT_CONF_DIR"
-  cp "$SCRIPT_DIR/conf/hopsfs-site.xml" "$SCRIPT_DIR/conf/log4j2.properties" "$CONF_DIR/"
+  cp "$SCRIPT_DIR/conf/log4j2.properties" "$CONF_DIR/"
   (umask 077 && write_ndb_config > "$CONF_DIR/ndb-config.properties")
+  if [ "${1:-}" = "--s3" ]; then
+    start_minio "$network"
+    container="$HOPSFS_S3_CONTAINER"
+    cp "$SCRIPT_DIR/conf/hopsfs-site.xml" "$CONF_DIR/hopsfs-site-default.xml"
+    cp "$SCRIPT_DIR/conf/hopsfs-site-s3.xml" "$CONF_DIR/hopsfs-site.xml"
+    # HopsFS takes S3 credentials only from the AWS SDK's default chain.
+    env_args+=(-e AWS_ACCESS_KEY_ID="$MINIO_USER" -e AWS_SECRET_ACCESS_KEY="$MINIO_PASSWORD")
+  else
+    container="$HOPSFS_CONTAINER"
+    cp "$SCRIPT_DIR/conf/hopsfs-site.xml" "$CONF_DIR/"
+  fi
 
   echo "Starting the standalone on network $network"
   # The conf dir comes first on the classpath: the jar bundles an
   # ndb-config.properties of its own. Data stays inside the container, so
   # nothing root-owned lands on the host.
-  docker run -d --name "$HOPSFS_CONTAINER" --network "$network" \
+  docker run -d --name "$container" --network "$network" \
     -e AWS_JAVA_V1_DISABLE_DEPRECATION_ANNOUNCEMENT=true \
+    ${env_args[@]+"${env_args[@]}"} \
     -v "$JAR:/hopsfs-ci/hopsfs-standalone.jar:ro" \
     -v "$STANDALONE_DIR/target/lib:/hopsfs-ci/lib:ro" \
     -v "$CONF_DIR:/hopsfs-ci/conf:ro" \
@@ -263,14 +318,14 @@ cmd_start() {
       --namenode-port="$NN_PORT" --ctl-port=0 --num-namenodes=1 --num-datanodes=1 >/dev/null
 
   while :; do
-    logs="$(docker logs "$HOPSFS_CONTAINER" 2>&1)"
+    logs="$(docker logs "$container" 2>&1)"
     [[ "$logs" == *"HopsFS cluster is running!"* ]] && break
-    if [ "$(docker inspect -f '{{.State.Running}}' "$HOPSFS_CONTAINER")" != "true" ]; then
+    if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != "true" ]; then
       echo "$0: the standalone exited; last lines of its log:" >&2
       tail -30 <<< "$logs" >&2
       exit 1
     fi
-    [ "$waited" -lt 240 ] || die "the standalone is not up after ${waited}s; see 'docker logs $HOPSFS_CONTAINER'"
+    [ "$waited" -lt 240 ] || die "the standalone is not up after ${waited}s; see 'docker logs $container'"
     sleep 2
     waited=$((waited + 2))
   done
@@ -284,20 +339,31 @@ cmd_start() {
   </property>
 </configuration>
 EOF
-  echo "HopsFS standalone running in $HOPSFS_CONTAINER after ${waited}s"
+  echo "HopsFS standalone running in $container after ${waited}s"
+}
+
+# The container stays, stopped, so down still saves its log.
+cmd_stop() {
+  local container
+  container="$(running_standalone)"
+  [ -n "$container" ] || die "no running standalone for suffix $SUFFIX"
+  docker stop "$container" >/dev/null
+  echo "Stopped $container"
 }
 
 cmd_test() {
+  local container
   local docker_args=()
   if [ "${1:-}" = "--fuse" ]; then
     docker_args+=(--device /dev/fuse --cap-add SYS_ADMIN)
     shift
   fi
   [ "$#" -eq 2 ] || usage
-  [ -f "$CLIENT_CONF_DIR/core-site.xml" ] || die "no running standalone for suffix $SUFFIX; run '$0 up' first"
+  container="$(running_standalone)"
+  [ -n "$container" ] || die "no running standalone for suffix $SUFFIX; run '$0 up' first"
   # The sources are copied inside, so the tests, running as root, write
   # nothing into the caller's checkout. The Go caches outlive the container.
-  docker run --rm --name "$TEST_CONTAINER" --network "container:$HOPSFS_CONTAINER" \
+  docker run --rm --name "$TEST_CONTAINER" --network "container:$container" \
     ${docker_args[@]+"${docker_args[@]}"} \
     -v "$PWD:/src:ro" \
     -v "$CLIENT_CONF_DIR:/hopsfs-ci/client-conf:ro" \
@@ -309,6 +375,34 @@ cmd_test() {
     -e NAMENODE_ADDRESS="127.0.0.1:$NN_PORT" \
     -e HOPSFS_STANDALONE_JAR=/hopsfs-ci/hopsfs-standalone.jar \
     "$1" sh -c 'mkdir -p /work && cp -a /src/. /work && cd /work && exec sh -c "$1"' sh "$2"
+}
+
+# A test against S3 passes whatever path the blocks took: the client never
+# sees a block uploaded synchronously instead, and an upload that keeps
+# failing is retried forever while reads come from the DataNode's local copy.
+cmd_check_s3() {
+  local pending logs uploaded fell_back waited=0
+  [ "$(running_standalone)" = "$HOPSFS_S3_CONTAINER" ] ||
+    die "$HOPSFS_S3_CONTAINER is not running; run '$0 start --s3' first"
+  load_credentials
+  export MYSQL_PWD="$MYSQL_PASSWORD"
+  # Set when a block completes, cleared when the DataNode reports its upload.
+  while :; do
+    pending="$(sql "SELECT COUNT(*) FROM \`$DATABASE\`.hdfs_block_infos WHERE cloud_upload_pending = 1" | tail -1)"
+    [ "$pending" -eq 0 ] && break
+    [ "$waited" -lt 300 ] || die "$pending blocks still wait for their upload to S3 after ${waited}s"
+    sleep 5
+    waited=$((waited + 5))
+  done
+  logs="$(docker logs "$HOPSFS_S3_CONTAINER" 2>&1)"
+  uploaded="$(grep -c 'Async upload complete for block' <<< "$logs" || true)"
+  fell_back="$(grep -c 'Falling back to synchronous upload for block' <<< "$logs" || true)"
+  echo "S3 uploads: $uploaded done, $fell_back synchronous instead of async, none pending after ${waited}s"
+  if [ "$fell_back" -gt 0 ]; then
+    grep -m 5 'Falling back to synchronous upload for block' <<< "$logs" >&2
+    die "$fell_back blocks were uploaded synchronously instead of asynchronously"
+  fi
+  [ "$uploaded" -gt 0 ] || die "no block was uploaded to S3"
 }
 
 # A FUSE request that the test process itself must answer can hang it in the
@@ -369,8 +463,13 @@ case "${1:-}" in
   rondb) cmd_rondb ;;
   build) cmd_build ;;
   schema) cmd_schema ;;
-  start) cmd_start ;;
+  start)
+    [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = "--s3" ]; } || usage
+    cmd_start "${2:-}"
+    ;;
+  stop) cmd_stop ;;
   test) shift; cmd_test "$@" ;;
+  check-s3) cmd_check_s3 ;;
   down)
     save_logs
     remove_all

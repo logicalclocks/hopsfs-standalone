@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
 <!--
-  Profile of ci/hopsfs-ci.sh: the standalone the hopsfs-go-client and
+  Default profile of ci/hopsfs-ci.sh: the standalone the hopsfs-go-client and
   hopsfs-go-mount CI test against. No TLS, no cloud storage, no KMS, the
   go-client test data created at start. Stat operations are audited so a
-  "no such file" answer to a lookup is visible in the NameNode log.
+  "no such file" answer to a lookup is visible in the NameNode log. The S3
+  profile, hopsfs-site-s3.xml, includes this one.
 -->
 <configuration>
   <property>
