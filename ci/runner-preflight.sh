@@ -13,7 +13,7 @@
 #
 # Environment overrides:
 #   HOPSFS_CI_PORTS   mysqld host ports, one per runner   (default: "19306 19406")
-#   RONDB_VERSION     hopsworks/rondb tag to pull          (default: 26.02.15)
+#   RONDB_VERSION     hopsworks/rondb tag to pull          (default: 26.02.16)
 #   MINIO_IMAGE       MinIO image ci/hopsfs-ci.sh start --s3 runs
 #                     (default: its MINIO_IMAGE)
 
@@ -21,7 +21,7 @@
 set -uo pipefail
 
 HOPSFS_CI_PORTS="${HOPSFS_CI_PORTS:-19306 19406}"
-RONDB_VERSION="${RONDB_VERSION:-26.02.15}"
+RONDB_VERSION="${RONDB_VERSION:-26.02.16}"
 MINIO_IMAGE="${MINIO_IMAGE:-$(sed -n 's/^MINIO_IMAGE=//p' "$(dirname "$0")/hopsfs-ci.sh")}"
 
 PASSED=0
